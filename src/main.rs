@@ -1,5 +1,8 @@
-//! Entry point for toolkit tools: list, create, and run them.
-//! Tools are binaries at ~/toolkit/<name>, built from ~/toolkit/src/<name>.
+//! Entry point for toolkit tools: create, install, list, and run them.
+//! Data lives in $TK_HOME, default ${XDG_DATA_HOME:-~/.local/share}/tk:
+//!   bin/<name>      installed binaries, run by `tk <name>`
+//!   tools/<name>/   sources cloned from the GitHub org
+//!   installed.tsv   <name>\t<source>, source is a git URL or a local path
 //! A tool's description is the first `//!` line of its src/main.rs.
 
 use std::fs;
@@ -9,42 +12,119 @@ use std::path::{Path, PathBuf};
 use std::process::{exit, Command};
 
 const USAGE: &str = "usage: tk <command>
-  tk list [term]        list tools, optionally only those whose name or description contains term
-  tk new <name>         create ~/toolkit/src/<name> from the template, with git and origin set
-  tk <tool> [args...]   run a tool; run it without args for its usage";
-const RESERVED: [&str; 4] = ["list", "new", "tk", "template"];
+  tk new <name>              create ./<name> from the template, with git and origin set
+  tk install <name|path>...  build and install tools; a name is cloned from the GitHub org
+  tk install                 reinstall every installed tool from its source
+  tk list [term]             list tools, optionally only those whose name or description contains term
+  tk <tool> [args...]        run a tool; run it without args for its usage
+  data: $TK_HOME, default ${XDG_DATA_HOME:-~/.local/share}/tk";
+const RESERVED: [&str; 4] = ["install", "list", "new", "tk"];
 const ORG: &str = "https://github.com/jwchae-toolkit";
+const TEMPLATE: [(&str, &str); 3] = [
+    ("Cargo.toml", include_str!("../template/Cargo.toml")),
+    (".gitignore", include_str!("../template/.gitignore")),
+    ("src/main.rs", include_str!("../template/src/main.rs")),
+];
 
 fn fail(msg: &str) -> ! {
     eprintln!("tk: {msg}");
     exit(2);
 }
 
-fn root() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_else(|_| fail("HOME is not set"));
-    Path::new(&home).join("toolkit")
+fn env(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.is_empty())
 }
 
-fn description(name: &str) -> String {
-    let main = root().join("src").join(name).join("src/main.rs");
-    fs::read_to_string(main)
-        .ok()
-        .and_then(|s| s.lines().find_map(|l| l.strip_prefix("//!").map(|d| d.trim().to_string())))
-        .unwrap_or_default()
+fn home() -> PathBuf {
+    if let Some(h) = env("TK_HOME") {
+        return h.into();
+    }
+    let data = env("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| {
+        Path::new(&env("HOME").unwrap_or_else(|| fail("HOME is not set"))).join(".local/share")
+    });
+    data.join("tk")
 }
 
-/// Installed tools: executable files directly under ~/toolkit, except tk itself.
-/// `tk <tool>` runs only names listed here.
+fn read(p: &Path) -> String {
+    fs::read_to_string(p).unwrap_or_else(|e| fail(&format!("cannot read {}: {e}", p.display())))
+}
+
+fn write(p: &Path, text: &str) {
+    if let Some(dir) = p.parent() {
+        fs::create_dir_all(dir).unwrap_or_else(|e| fail(&format!("cannot create {}: {e}", dir.display())));
+    }
+    fs::write(p, text).unwrap_or_else(|e| fail(&format!("cannot write {}: {e}", p.display())));
+}
+
+fn run(cmd: &str, args: &[&str], dir: &Path) {
+    let ok = Command::new(cmd)
+        .args(args)
+        .current_dir(dir)
+        .status()
+        .unwrap_or_else(|e| fail(&format!("cannot run {cmd}: {e}")))
+        .success();
+    if !ok {
+        fail(&format!("{cmd} {} failed in {}", args.join(" "), dir.display()));
+    }
+}
+
+fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        && !RESERVED.contains(&name)
+}
+
+/// installed.tsv as (name, source), sorted by name.
+fn records() -> Vec<(String, String)> {
+    let p = home().join("installed.tsv");
+    if !p.exists() {
+        return Vec::new();
+    }
+    read(&p)
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .map(|(n, s)| (n.to_string(), s.to_string()))
+        .collect()
+}
+
+fn save_record(name: &str, source: &str) {
+    let mut recs: Vec<(String, String)> = records().into_iter().filter(|(n, _)| n != name).collect();
+    recs.push((name.to_string(), source.to_string()));
+    recs.sort();
+    let text: String = recs.iter().map(|(n, s)| format!("{n}\t{s}\n")).collect();
+    write(&home().join("installed.tsv"), &text);
+}
+
+/// Source directory of a recorded source: a URL maps to tools/<name>.
+fn source_dir(name: &str, source: &str) -> PathBuf {
+    if source.contains("://") {
+        home().join("tools").join(name)
+    } else {
+        PathBuf::from(source)
+    }
+}
+
+/// Installed tools: executable files in bin/.
 fn tools() -> Vec<String> {
-    let mut names: Vec<String> = fs::read_dir(root())
-        .unwrap_or_else(|e| fail(&format!("cannot read {}: {e}", root().display())))
+    let Ok(entries) = fs::read_dir(home().join("bin")) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
         .filter_map(|e| e.ok())
         .filter(|e| e.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
         .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|n| n != "tk")
         .collect();
     names.sort();
     names
+}
+
+fn description(name: &str) -> String {
+    records()
+        .into_iter()
+        .find(|(n, _)| n == name)
+        .and_then(|(n, s)| fs::read_to_string(source_dir(&n, &s).join("src/main.rs")).ok())
+        .and_then(|s| s.lines().find_map(|l| l.strip_prefix("//!").map(|d| d.trim().to_string())))
+        .unwrap_or_default()
 }
 
 fn list(term: Option<&str>) {
@@ -58,56 +138,107 @@ fn list(term: Option<&str>) {
     }
 }
 
-fn run(cmd: &str, args: &[&str], dir: &Path) {
-    let ok = Command::new(cmd)
-        .args(args)
-        .current_dir(dir)
-        .status()
-        .unwrap_or_else(|e| fail(&format!("cannot run {cmd}: {e}")))
-        .success();
-    if !ok {
-        fail(&format!("{cmd} {} failed", args.join(" ")));
+/// Package name from Cargo.toml, which is also the binary name.
+fn package_name(dir: &Path) -> String {
+    read(&dir.join("Cargo.toml"))
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("name = \"")?.strip_suffix('"').map(str::to_string))
+        .unwrap_or_else(|| fail(&format!("no package name in {}/Cargo.toml", dir.display())))
+}
+
+fn build(name: &str, dir: &Path) {
+    run("cargo", &["build", "--release", "--quiet"], dir);
+    let bin = home().join("bin");
+    fs::create_dir_all(&bin).unwrap_or_else(|e| fail(&format!("cannot create {}: {e}", bin.display())));
+    // Copy then rename, so a running copy of the old binary is not overwritten in place.
+    let tmp = bin.join(format!(".{name}.tmp"));
+    fs::copy(dir.join("target/release").join(name), &tmp)
+        .unwrap_or_else(|e| fail(&format!("cannot copy {name}: {e}")));
+    fs::rename(&tmp, bin.join(name)).unwrap_or_else(|e| fail(&format!("cannot install {name}: {e}")));
+    println!("installed {name}");
+}
+
+fn install_remote(name: &str, url: &str) {
+    let dir = home().join("tools").join(name);
+    if dir.exists() {
+        run("git", &["pull", "--ff-only", "--quiet"], &dir);
+    } else {
+        let tools = home().join("tools");
+        fs::create_dir_all(&tools).unwrap_or_else(|e| fail(&format!("cannot create {}: {e}", tools.display())));
+        run("git", &["clone", "--quiet", url, name], &tools);
+    }
+    if package_name(&dir) != name {
+        fail(&format!("{url} builds {}, not {name}", package_name(&dir)));
+    }
+    build(name, &dir);
+    save_record(name, url);
+}
+
+fn install_local(path: &str) {
+    let dir = fs::canonicalize(path).unwrap_or_else(|e| fail(&format!("cannot open {path}: {e}")));
+    let name = package_name(&dir);
+    if !valid_name(&name) {
+        fail(&format!("invalid tool name {name} in {}", dir.display()));
+    }
+    build(&name, &dir);
+    save_record(&name, &dir.to_string_lossy());
+}
+
+fn install(args: &[&str]) {
+    if args.is_empty() {
+        let recs = records();
+        if recs.is_empty() {
+            fail("nothing installed");
+        }
+        for (name, source) in recs {
+            if source.contains("://") {
+                install_remote(&name, &source);
+            } else {
+                install_local(&source);
+            }
+        }
+        return;
+    }
+    for arg in args {
+        if arg.contains('/') || *arg == "." || *arg == ".." {
+            install_local(arg);
+        } else if valid_name(arg) {
+            install_remote(arg, &format!("{ORG}/{arg}.git"));
+        } else {
+            fail(&format!("invalid tool name: {arg}"));
+        }
     }
 }
 
 fn new(name: &str) {
-    let valid = !name.is_empty()
-        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
-    if !valid || RESERVED.contains(&name) {
+    if !valid_name(name) {
         fail(&format!("invalid name: {name}"));
     }
-    let src = root().join("src");
-    let dir = src.join(name);
+    let dir = PathBuf::from(name);
     if dir.exists() {
-        fail(&format!("{} already exists", dir.display()));
+        fail(&format!("{name} already exists"));
     }
-    run("cp", &["-r", "template", name], &src);
-    for f in ["Cargo.toml", "Makefile", "src/main.rs"] {
-        let p = dir.join(f);
-        let text = fs::read_to_string(&p).unwrap_or_else(|e| fail(&format!("cannot read {}: {e}", p.display())));
-        fs::write(&p, text.replace("NAME", name)).unwrap_or_else(|e| fail(&format!("cannot write {}: {e}", p.display())));
+    for (file, text) in TEMPLATE {
+        write(&dir.join(file), &text.replace("NAME", name));
     }
-    run("git", &["init", "-q", "-b", "main"], &dir);
+    run("git", &["init", "--quiet", "-b", "main"], &dir);
     run("git", &["remote", "add", "origin", &format!("{ORG}/{name}.git")], &dir);
-    println!("{}", dir.display());
+    println!("created {name}; install with: tk install ./{name}");
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
-        [] => {
-            eprintln!("{USAGE}");
-            exit(2);
-        }
+        ["new", name] => new(name),
+        ["install", rest @ ..] => install(rest),
         ["list"] => list(None),
         ["list", term] => list(Some(term)),
-        ["new", name] => new(name),
         [cmd, rest @ ..] if !RESERVED.contains(cmd) => {
             if !tools().iter().any(|t| t == cmd) {
                 fail(&format!("no such tool: {cmd} (see tk list)"));
             }
-            let bin = root().join(cmd);
+            let bin = home().join("bin").join(cmd);
             let err = Command::new(&bin).args(rest).exec();
             fail(&format!("cannot run {}: {err}", bin.display()));
         }

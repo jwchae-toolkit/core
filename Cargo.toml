@@ -1,6 +1,10 @@
 [package]
-name = "tk"
+name = "toolkit"
 version = "0.1.0"
 edition = "2021"
+
+[[bin]]
+name = "tk"
+path = "src/main.rs"
 
 [dependencies]
