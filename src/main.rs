@@ -2,8 +2,9 @@
 //! Data lives in $TK_HOME, default ${XDG_DATA_HOME:-~/.local/share}/tk:
 //!   bin/<name>      installed binaries, run by `tk <name>`
 //!   tools/<name>/   sources cloned from the GitHub org
-//!   installed.tsv   <name>\t<source>, source is a git URL or a local path
-//! A tool's description is the first `//!` line of its src/main.rs.
+//!   installed.tsv   <name>\t<source>\t<description>, source is a git URL or a local path
+//! A tool's description is the first `//!` line of its src/main.rs, saved at install
+//! time with the binary, so installed tools never read their source.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -74,34 +75,27 @@ fn valid_name(name: &str) -> bool {
         && !RESERVED.contains(&name)
 }
 
-/// installed.tsv as (name, source), sorted by name.
-fn records() -> Vec<(String, String)> {
+/// installed.tsv as (name, source, description), sorted by name.
+fn records() -> Vec<(String, String, String)> {
     let p = home().join("installed.tsv");
     if !p.exists() {
         return Vec::new();
     }
     read(&p)
         .lines()
-        .filter_map(|l| l.split_once('\t'))
-        .map(|(n, s)| (n.to_string(), s.to_string()))
+        .filter_map(|l| {
+            let mut f = l.splitn(3, '\t');
+            Some((f.next()?.to_string(), f.next()?.to_string(), f.next().unwrap_or("").to_string()))
+        })
         .collect()
 }
 
-fn save_record(name: &str, source: &str) {
-    let mut recs: Vec<(String, String)> = records().into_iter().filter(|(n, _)| n != name).collect();
-    recs.push((name.to_string(), source.to_string()));
+fn save_record(name: &str, source: &str, desc: &str) {
+    let mut recs: Vec<_> = records().into_iter().filter(|(n, _, _)| n != name).collect();
+    recs.push((name.to_string(), source.to_string(), desc.to_string()));
     recs.sort();
-    let text: String = recs.iter().map(|(n, s)| format!("{n}\t{s}\n")).collect();
+    let text: String = recs.iter().map(|(n, s, d)| format!("{n}\t{s}\t{d}\n")).collect();
     write(&home().join("installed.tsv"), &text);
-}
-
-/// Source directory of a recorded source: a URL maps to tools/<name>.
-fn source_dir(name: &str, source: &str) -> PathBuf {
-    if source.contains("://") {
-        home().join("tools").join(name)
-    } else {
-        PathBuf::from(source)
-    }
 }
 
 /// Installed tools: executable files in bin/.
@@ -118,19 +112,11 @@ fn tools() -> Vec<String> {
     names
 }
 
-fn description(name: &str) -> String {
-    records()
-        .into_iter()
-        .find(|(n, _)| n == name)
-        .and_then(|(n, s)| fs::read_to_string(source_dir(&n, &s).join("src/main.rs")).ok())
-        .and_then(|s| s.lines().find_map(|l| l.strip_prefix("//!").map(|d| d.trim().to_string())))
-        .unwrap_or_default()
-}
-
 fn list(term: Option<&str>) {
     let term = term.map(|t| t.to_lowercase());
+    let recs = records();
     for name in tools() {
-        let desc = description(&name);
+        let desc = recs.iter().find(|(n, _, _)| *n == name).map_or("", |(_, _, d)| d.as_str());
         let hay = format!("{name} {desc}").to_lowercase();
         if term.as_ref().map_or(true, |t| hay.contains(t.as_str())) {
             println!("{name:<12} {desc}");
@@ -146,7 +132,8 @@ fn package_name(dir: &Path) -> String {
         .unwrap_or_else(|| fail(&format!("no package name in {}/Cargo.toml", dir.display())))
 }
 
-fn build(name: &str, dir: &Path) {
+/// Build, copy the binary into bin/, and return the description to record.
+fn build(name: &str, dir: &Path) -> String {
     run("cargo", &["build", "--release", "--quiet"], dir);
     let bin = home().join("bin");
     fs::create_dir_all(&bin).unwrap_or_else(|e| fail(&format!("cannot create {}: {e}", bin.display())));
@@ -156,6 +143,10 @@ fn build(name: &str, dir: &Path) {
         .unwrap_or_else(|e| fail(&format!("cannot copy {name}: {e}")));
     fs::rename(&tmp, bin.join(name)).unwrap_or_else(|e| fail(&format!("cannot install {name}: {e}")));
     println!("installed {name}");
+    fs::read_to_string(dir.join("src/main.rs"))
+        .ok()
+        .and_then(|s| s.lines().find_map(|l| l.strip_prefix("//!").map(|d| d.trim().to_string())))
+        .unwrap_or_default()
 }
 
 fn install_remote(name: &str, url: &str) {
@@ -170,18 +161,19 @@ fn install_remote(name: &str, url: &str) {
     if package_name(&dir) != name {
         fail(&format!("{url} builds {}, not {name}", package_name(&dir)));
     }
-    build(name, &dir);
-    save_record(name, url);
+    let desc = build(name, &dir);
+    save_record(name, url, &desc);
 }
 
 fn install_local(path: &str) {
-    let dir = fs::canonicalize(path).unwrap_or_else(|e| fail(&format!("cannot open {path}: {e}")));
+    let dir = fs::canonicalize(path)
+        .unwrap_or_else(|e| fail(&format!("cannot open {path}: {e}; if it moved, install from the new path")));
     let name = package_name(&dir);
     if !valid_name(&name) {
         fail(&format!("invalid tool name {name} in {}", dir.display()));
     }
-    build(&name, &dir);
-    save_record(&name, &dir.to_string_lossy());
+    let desc = build(&name, &dir);
+    save_record(&name, &dir.to_string_lossy(), &desc);
 }
 
 fn install(args: &[&str]) {
@@ -190,7 +182,7 @@ fn install(args: &[&str]) {
         if recs.is_empty() {
             fail("nothing installed");
         }
-        for (name, source) in recs {
+        for (name, source, _) in recs {
             if source.contains("://") {
                 install_remote(&name, &source);
             } else {
