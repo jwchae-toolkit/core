@@ -18,6 +18,9 @@ jobs:
       # The local build has another source, so the first update replaces tk and the second finds nothing new.
       - run: cargo install --locked --path . && tk update && tk update && tk
       - run: tk uninstall miniskill && tk lock list && ! tk miniskill
+      # Pretend that an older commit is installed.
+      - run: test -z "$(tk | grep 'update available')"
+      - run: sed -i -E 's/#[0-9a-f]{40}/#old/' ~/.local/share/tk/.crates.toml && tk | grep 'update available:.* lock'
       - run: cat uninstall.sh | sh
       - run: test ! -e ~/.local/share/tk && ! command -v tk
 
@@ -43,6 +46,12 @@ jobs:
       - run: tk
       - run: tk uninstall miniskill
       - run: tk lock list
+      # See linux.
+      - run: if (tk | Select-String "update available") { throw "nothing is outdated" }
+      - run: |
+          $record = "$env:LOCALAPPDATA/tk/.crates.toml"
+          (Get-Content $record) -replace "#[0-9a-f]{40}", "#old" | Set-Content $record
+          if (-not (tk | Select-String "update available:.* lock")) { throw "no update shown" }
       - run: "& ([scriptblock]::Create((Get-Content -Raw uninstall.ps1)))"
       - run: if ((Test-Path "$env:LOCALAPPDATA/tk") -or (Get-Command tk -ErrorAction SilentlyContinue)) { throw "tk remains" }
       - run: if (Test-Path "$HOME/.cargo/bin/tk.exe*") { throw "tk.exe remains" }

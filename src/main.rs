@@ -15,7 +15,7 @@ const TOOLS: [(&str, &str); 3] = [
     ("miniskill", "Recommend skill documents for a task."),
 ];
 const USAGE: &str = "usage:
-  tk                            show tools and whether they are installed
+  tk                            show tools, whether they are installed, and available updates
   tk install <tool>... | all    install tools, or update them if installed
   tk update                     update tk and the installed tools
   tk uninstall <tool>... | all  remove tools
@@ -54,6 +54,61 @@ fn show() {
         println!("  {name:<11} {mark:<12} {description}");
     }
     println!("\n{USAGE}");
+    show_updates();
+}
+
+/// Commit that cargo installed into root, from its own record:
+///   "<package> <version> (git+<url>#<commit>)" = [...]
+/// None if it was not installed from git.
+fn installed_commit(root: &Path, package: &str) -> Option<String> {
+    let record = fs::read_to_string(root.join(".crates.toml")).ok()?;
+    let line = record.lines().find(|l| l.starts_with(&format!("\"{package} ")))?;
+    Some(line.split_once('#')?.1.split_once(')')?.0.to_string())
+}
+
+/// Latest commit on GitHub, from what git itself reads: `...<commit> HEAD...`. Unlike the
+/// GitHub API, this has no hourly limit.
+fn latest_commit(repo: &str) -> Option<String> {
+    let url = format!("{ORG}/{repo}/info/refs?service=git-upload-pack");
+    let out = Command::new("curl").args(["-fsL", "--max-time", "3", &url]).output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let (before, _) = text.split_once(" HEAD")?;
+    before.get(before.len().checked_sub(40)?..).map(str::to_string)
+}
+
+fn show_updates() {
+    let mut current: Vec<(&str, String)> = TOOLS
+        .iter()
+        .filter(|(name, _)| installed(name))
+        .filter_map(|(name, _)| Some((*name, installed_commit(&home(), name)?)))
+        .collect();
+    current.extend(tk_root().and_then(|root| Some(("core", installed_commit(&root, "core")?))));
+
+    // All at once, so the wait is that of the slowest.
+    let checks: Vec<_> = current
+        .into_iter()
+        .map(|(repo, commit)| (repo, commit, std::thread::spawn(move || latest_commit(repo))))
+        .collect();
+    let mut outdated = Vec::new();
+    let mut failed = false;
+    for (repo, commit, check) in checks {
+        match check.join().ok().flatten() {
+            Some(latest) if latest != commit => outdated.push(if repo == "core" { "tk" } else { repo }),
+            Some(_) => {}
+            None => failed = true,
+        }
+    }
+    if !outdated.is_empty() {
+        println!("\nupdate available: {}; run tk update", outdated.join(", "));
+    }
+    if failed {
+        eprintln!("\ntk: cannot check for updates");
+    }
+}
+
+/// Folder that tk was installed into, the parent of its bin.
+fn tk_root() -> Option<PathBuf> {
+    Some(std::env::current_exe().ok()?.parent()?.parent()?.to_path_buf())
 }
 
 /// Check names against TOOLS. `all` means every tool.
@@ -103,13 +158,13 @@ fn update() {
     install(&tools);
 
     let tk = std::env::current_exe().unwrap_or_else(|e| fail(&format!("cannot find tk: {e}")));
-    let root = tk.parent().and_then(Path::parent).unwrap_or_else(|| fail("tk is not in a bin folder"));
+    let root = tk_root().unwrap_or_else(|| fail("tk is not in a bin folder"));
     // Windows cannot overwrite a running program, but can rename it.
     let old = tk.with_extension("exe.old");
     if cfg!(windows) {
         fs::rename(&tk, &old).unwrap_or_else(|e| fail(&format!("cannot replace tk: {e}")));
     }
-    let done = try_cargo(root, &["install", "--locked", "--git", &format!("{ORG}/core"), "core"]);
+    let done = try_cargo(&root, &["install", "--locked", "--git", &format!("{ORG}/core"), "core"]);
     // cargo leaves it missing if it failed or found nothing new.
     if cfg!(windows) && !tk.exists() {
         fs::rename(&old, &tk).unwrap_or_else(|e| fail(&format!("cannot restore {}: {e}", tk.display())));
