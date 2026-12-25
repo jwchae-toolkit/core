@@ -1,4 +1,4 @@
-//! Entry point for toolkit tools: create, install, list, and run them.
+//! Entry point for toolkit tools: create, install, uninstall, list, and run them.
 //! Data lives in $TK_HOME, default ${XDG_DATA_HOME:-~/.local/share}/tk, or %LOCALAPPDATA%\tk on Windows:
 //!   bin/<name>      installed binaries, run by `tk <name>`
 //!   tools/<name>/   sources cloned from the GitHub org
@@ -15,10 +15,11 @@ const USAGE: &str = "usage: tk <command>
   tk new <name>              create ./<name> from the template, with git and origin set
   tk install <name|path>...  build and install tools; a name is cloned from the GitHub org
   tk install                 reinstall every installed tool from its source
+  tk uninstall <name>...     remove tools; a local source folder is kept
   tk list [term]             list tools, optionally only those whose name or description contains term
   tk <tool> [args...]        run a tool; run it without args for its usage
   data: $TK_HOME, default ${XDG_DATA_HOME:-~/.local/share}/tk, or %LOCALAPPDATA%\\tk on Windows";
-const RESERVED: [&str; 4] = ["install", "list", "new", "tk"];
+const RESERVED: [&str; 5] = ["install", "list", "new", "tk", "uninstall"];
 const ORG: &str = "https://github.com/jwchae-toolkit";
 const TEMPLATE: [(&str, &str); 3] = [
     ("Cargo.toml", include_str!("../template/Cargo.toml")),
@@ -96,6 +97,10 @@ fn save_record(name: &str, source: &str, desc: &str) {
     let mut recs: Vec<_> = records().into_iter().filter(|(n, _, _)| n != name).collect();
     recs.push((name.to_string(), source.to_string(), desc.to_string()));
     recs.sort();
+    save_records(&recs);
+}
+
+fn save_records(recs: &[(String, String, String)]) {
     let text: String = recs.iter().map(|(n, s, d)| format!("{n}\t{s}\t{d}\n")).collect();
     write(&home().join("installed.tsv"), &text);
 }
@@ -226,6 +231,26 @@ fn install(args: &[&str]) {
     }
 }
 
+fn uninstall(names: &[&str]) {
+    let installed = tools();
+    if let Some(name) = names.iter().find(|n| !installed.iter().any(|t| t == *n)) {
+        fail(&format!("no such tool: {name} (see tk list)"));
+    }
+    for name in names {
+        let check = |p: &Path, removed: std::io::Result<()>| match removed {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => fail(&format!("cannot remove {}: {e}", p.display())),
+            _ => {}
+        };
+        let bin = home().join("bin").join(format!("{name}{EXE_SUFFIX}"));
+        check(&bin, fs::remove_file(&bin));
+        let source = home().join("tools").join(name);
+        check(&source, fs::remove_dir_all(&source));
+        let recs: Vec<_> = records().into_iter().filter(|(n, _, _)| n != name).collect();
+        save_records(&recs);
+        println!("uninstalled {name}");
+    }
+}
+
 fn new(name: &str) {
     if !valid_name(name) {
         fail(&format!("invalid name: {name}"));
@@ -248,6 +273,7 @@ fn main() {
     match args.as_slice() {
         ["new", name] => new(name),
         ["install", rest @ ..] => install(rest),
+        ["uninstall", names @ ..] if !names.is_empty() => uninstall(names),
         ["list"] => list(None),
         ["list", term] => list(Some(term)),
         [cmd, rest @ ..] if !RESERVED.contains(cmd) => {
