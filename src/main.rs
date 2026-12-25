@@ -11,8 +11,8 @@ use std::process::{exit, Command};
 const ORG: &str = "https://github.com/jwchae-toolkit";
 /// Name and description, the same as that of the GitHub repo. Add a line here to publish a tool.
 const TOOLS: [(&str, &str); 3] = [
-    ("crop", "Crop figures out of PDF pages as images"),
-    ("lock", "File locks for parallel agent sessions, across machines"),
+    ("crop", "Precise figure crops from PDF pages for agent workflows"),
+    ("lock", "Simple file locks for parallel agent sessions & multiple machines"),
     ("miniskill", "Succinct agent skills for human-interpretability & high reusability"),
 ];
 const USAGE: &str = "usage:
