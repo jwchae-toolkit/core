@@ -1,14 +1,13 @@
 //! Entry point for toolkit tools: create, install, list, and run them.
-//! Data lives in $TK_HOME, default ${XDG_DATA_HOME:-~/.local/share}/tk:
+//! Data lives in $TK_HOME, default ${XDG_DATA_HOME:-~/.local/share}/tk, or %LOCALAPPDATA%\tk on Windows:
 //!   bin/<name>      installed binaries, run by `tk <name>`
 //!   tools/<name>/   sources cloned from the GitHub org
 //!   installed.tsv   <name>\t<source>\t<description>, source is a git URL or a local path
 //! A tool's description is the first `//!` line of its src/main.rs, saved at install
 //! time with the binary, so installed tools never read their source.
 
+use std::env::consts::EXE_SUFFIX;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{exit, Command};
 
@@ -18,7 +17,7 @@ const USAGE: &str = "usage: tk <command>
   tk install                 reinstall every installed tool from its source
   tk list [term]             list tools, optionally only those whose name or description contains term
   tk <tool> [args...]        run a tool; run it without args for its usage
-  data: $TK_HOME, default ${XDG_DATA_HOME:-~/.local/share}/tk";
+  data: $TK_HOME, default ${XDG_DATA_HOME:-~/.local/share}/tk, or %LOCALAPPDATA%\\tk on Windows";
 const RESERVED: [&str; 4] = ["install", "list", "new", "tk"];
 const ORG: &str = "https://github.com/jwchae-toolkit";
 const TEMPLATE: [(&str, &str); 3] = [
@@ -39,6 +38,9 @@ fn env(name: &str) -> Option<String> {
 fn home() -> PathBuf {
     if let Some(h) = env("TK_HOME") {
         return h.into();
+    }
+    if cfg!(windows) {
+        return Path::new(&env("LOCALAPPDATA").unwrap_or_else(|| fail("LOCALAPPDATA is not set"))).join("tk");
     }
     let data = env("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| {
         Path::new(&env("HOME").unwrap_or_else(|| fail("HOME is not set"))).join(".local/share")
@@ -98,15 +100,31 @@ fn save_record(name: &str, source: &str, desc: &str) {
     write(&home().join("installed.tsv"), &text);
 }
 
-/// Installed tools: executable files in bin/.
+/// Run a tool in place of tk. Returns only on failure.
+#[cfg(unix)]
+fn exec(cmd: &mut Command) -> std::io::Error {
+    std::os::unix::process::CommandExt::exec(cmd)
+}
+
+/// Windows has no exec, so wait for the tool and pass on its exit code.
+#[cfg(not(unix))]
+fn exec(cmd: &mut Command) -> std::io::Error {
+    match cmd.status() {
+        Ok(status) => exit(status.code().unwrap_or(2)),
+        Err(e) => e,
+    }
+}
+
+/// Installed tools: files in bin/, except unfinished copies.
 fn tools() -> Vec<String> {
     let Ok(entries) = fs::read_dir(home().join("bin")) else {
         return Vec::new();
     };
     let mut names: Vec<String> = entries
         .filter_map(|e| e.ok())
-        .filter(|e| e.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
-        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|e| e.metadata().is_ok_and(|m| m.is_file()))
+        .filter_map(|e| e.file_name().to_str()?.strip_suffix(EXE_SUFFIX).map(str::to_string))
+        .filter(|n| !n.starts_with('.'))
         .collect();
     names.sort();
     names
@@ -139,9 +157,10 @@ fn build(name: &str, dir: &Path) -> String {
     fs::create_dir_all(&bin).unwrap_or_else(|e| fail(&format!("cannot create {}: {e}", bin.display())));
     // Copy then rename, so a running copy of the old binary is not overwritten in place.
     let tmp = bin.join(format!(".{name}.tmp"));
-    fs::copy(dir.join("target/release").join(name), &tmp)
+    let exe = format!("{name}{EXE_SUFFIX}");
+    fs::copy(dir.join("target/release").join(&exe), &tmp)
         .unwrap_or_else(|e| fail(&format!("cannot copy {name}: {e}")));
-    fs::rename(&tmp, bin.join(name)).unwrap_or_else(|e| fail(&format!("cannot install {name}: {e}")));
+    fs::rename(&tmp, bin.join(&exe)).unwrap_or_else(|e| fail(&format!("cannot install {name}: {e}")));
     println!("installed {name}");
     fs::read_to_string(dir.join("src/main.rs"))
         .ok()
@@ -168,6 +187,11 @@ fn install_remote(name: &str, url: &str) {
 fn install_local(path: &str) {
     let dir = fs::canonicalize(path)
         .unwrap_or_else(|e| fail(&format!("cannot open {path}: {e}; if it moved, install from the new path")));
+    // Windows canonical paths start with \\?\, which cargo and git do not handle well.
+    let dir = match dir.to_str().and_then(|d| d.strip_prefix(r"\\?\")) {
+        Some(plain) if !plain.starts_with("UNC") => PathBuf::from(plain),
+        _ => dir,
+    };
     let name = package_name(&dir);
     if !valid_name(&name) {
         fail(&format!("invalid tool name {name} in {}", dir.display()));
@@ -192,7 +216,7 @@ fn install(args: &[&str]) {
         return;
     }
     for arg in args {
-        if arg.contains('/') || *arg == "." || *arg == ".." {
+        if arg.contains(std::path::is_separator) || *arg == "." || *arg == ".." {
             install_local(arg);
         } else if valid_name(arg) {
             install_remote(arg, &format!("{ORG}/{arg}.git"));
@@ -230,8 +254,8 @@ fn main() {
             if !tools().iter().any(|t| t == cmd) {
                 fail(&format!("no such tool: {cmd} (see tk list)"));
             }
-            let bin = home().join("bin").join(cmd);
-            let err = Command::new(&bin).args(rest).exec();
+            let bin = home().join("bin").join(format!("{cmd}{EXE_SUFFIX}"));
+            let err = exec(Command::new(&bin).args(rest));
             fail(&format!("cannot run {}: {err}", bin.display()));
         }
         _ => {
