@@ -1,0 +1,33 @@
+# Install from GitHub with the scripts, as a user would. They always install main.
+name: ci
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: cat install.sh | sh -s -- lock miniskill
+      - run: tk list && tk lock init && tk miniskill query extract
+
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [pwsh, powershell]
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: "& ([scriptblock]::Create((Get-Content -Raw install.ps1))) lock miniskill"
+      - run: tk list
+      - run: tk lock init
+      - run: tk miniskill query extract
