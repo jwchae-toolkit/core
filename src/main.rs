@@ -3,6 +3,7 @@
 //! ${XDG_DATA_HOME:-~/.local/share}/tk, or %LOCALAPPDATA%\tk on Windows.
 
 use std::env::consts::EXE_SUFFIX;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{exit, Command};
 
@@ -16,6 +17,7 @@ const TOOLS: [(&str, &str); 3] = [
 const USAGE: &str = "usage:
   tk                            show tools and whether they are installed
   tk install <tool>... | all    install tools, or update them if installed
+  tk update                     update tk and the installed tools
   tk uninstall <tool>... | all  remove tools
   tk <tool> [args...]           run a tool; run it without args for its usage";
 
@@ -65,25 +67,55 @@ fn select<'a>(names: &[&'a str]) -> Vec<&'a str> {
     names.to_vec()
 }
 
-fn cargo(args: &[&str]) {
+fn cargo(root: &Path, args: &[&str]) {
+    if !try_cargo(root, args) {
+        fail(&format!("cargo {} failed", args.join(" ")));
+    }
+}
+
+fn try_cargo(root: &Path, args: &[&str]) -> bool {
     // With bin in PATH, cargo does not advise adding it; tools run through tk.
     let path = std::env::var_os("PATH").unwrap_or_default();
-    let path = std::env::join_paths(std::env::split_paths(&path).chain([home().join("bin")]));
+    let path = std::env::join_paths(std::env::split_paths(&path).chain([root.join("bin")]));
     let status = Command::new("cargo")
         .args(args)
         .arg("--root")
-        .arg(home())
+        .arg(root)
         .env("PATH", path.unwrap_or_else(|e| fail(&format!("invalid PATH: {e}"))))
-        .status()
-        .unwrap_or_else(|e| fail(&format!("cannot run cargo: {e}")));
-    if !status.success() {
-        fail(&format!("cargo {} failed", args.join(" ")));
+        .status();
+    match status {
+        Ok(status) => status.success(),
+        Err(e) => {
+            eprintln!("tk: cannot run cargo: {e}");
+            false
+        }
     }
 }
 
 fn install(names: &[&str]) {
     for name in select(names) {
-        cargo(&["install", "--locked", "--git", &format!("{ORG}/{name}"), name]);
+        cargo(&home(), &["install", "--locked", "--git", &format!("{ORG}/{name}"), name]);
+    }
+}
+
+fn update() {
+    let tools: Vec<&str> = TOOLS.iter().map(|(name, _)| *name).filter(|name| installed(name)).collect();
+    install(&tools);
+
+    let tk = std::env::current_exe().unwrap_or_else(|e| fail(&format!("cannot find tk: {e}")));
+    let root = tk.parent().and_then(Path::parent).unwrap_or_else(|| fail("tk is not in a bin folder"));
+    // Windows cannot overwrite a running program, but can rename it.
+    let old = tk.with_extension("exe.old");
+    if cfg!(windows) {
+        fs::rename(&tk, &old).unwrap_or_else(|e| fail(&format!("cannot replace tk: {e}")));
+    }
+    let done = try_cargo(root, &["install", "--locked", "--git", &format!("{ORG}/core"), "core"]);
+    // cargo leaves it missing if it failed or found nothing new.
+    if cfg!(windows) && !tk.exists() {
+        fs::rename(&old, &tk).unwrap_or_else(|e| fail(&format!("cannot restore {}: {e}", tk.display())));
+    }
+    if !done {
+        fail("cannot update tk");
     }
 }
 
@@ -96,7 +128,7 @@ fn uninstall(names: &[&str]) {
         fail(&format!("{name} is not installed"));
     }
     if !tools.is_empty() {
-        cargo(&[&["uninstall"], tools.as_slice()].concat());
+        cargo(&home(), &[&["uninstall"], tools.as_slice()].concat());
     }
 }
 
@@ -122,7 +154,8 @@ fn main() {
         [] => show(),
         ["install", names @ ..] if !names.is_empty() => install(names),
         ["uninstall", names @ ..] if !names.is_empty() => uninstall(names),
-        ["install" | "uninstall"] | ["-h" | "--help"] => {
+        ["update"] => update(),
+        ["install" | "uninstall" | "update", ..] | ["-h" | "--help"] => {
             eprintln!("{USAGE}");
             exit(2);
         }

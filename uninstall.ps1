@@ -22,6 +22,13 @@ if (cargo install --list | Select-String "^core v") {
     if ($LASTEXITCODE -ne 0) { throw "cannot remove tk" }
 }
 
+# Left by tk update, which cannot delete itself while running.
+$cargoRoot = if ($env:CARGO_INSTALL_ROOT) { $env:CARGO_INSTALL_ROOT }
+    elseif ($env:CARGO_HOME) { $env:CARGO_HOME }
+    else { Join-Path $HOME ".cargo" }
+$old = Join-Path (Join-Path $cargoRoot "bin") "tk.exe.old"
+if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old }
+
 $found = Get-Command tk -ErrorAction SilentlyContinue
 if ($found) { Write-Warning "another tk remains at $($found.Source)" }
 if (Test-Path (Join-Path $HOME ".ssh/tk_lock")) {

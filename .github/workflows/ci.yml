@@ -15,6 +15,8 @@ jobs:
       - uses: actions/checkout@v7
       - run: cat install.sh | sh -s -- all
       - run: tk && tk lock init && tk miniskill query extract
+      # The local build has another source, so the first update replaces tk and the second finds nothing new.
+      - run: cargo install --locked --path . && tk update && tk update && tk
       - run: tk uninstall miniskill && tk lock list && ! tk miniskill
       - run: cat uninstall.sh | sh
       - run: test ! -e ~/.local/share/tk && ! command -v tk
@@ -34,7 +36,13 @@ jobs:
       - run: tk
       - run: tk lock init
       - run: tk miniskill query extract
+      # See linux.
+      - run: cargo install --locked --path .
+      - run: tk update
+      - run: tk update
+      - run: tk
       - run: tk uninstall miniskill
       - run: tk lock list
       - run: "& ([scriptblock]::Create((Get-Content -Raw uninstall.ps1)))"
       - run: if ((Test-Path "$env:LOCALAPPDATA/tk") -or (Get-Command tk -ErrorAction SilentlyContinue)) { throw "tk remains" }
+      - run: if (Test-Path "$HOME/.cargo/bin/tk.exe*") { throw "tk.exe remains" }
