@@ -9,11 +9,11 @@ use std::path::{Path, PathBuf};
 use std::process::{exit, Command};
 
 const ORG: &str = "https://github.com/jwchae-toolkit";
-/// Name and description. Add a line here to publish a tool.
+/// Name and description, the same as that of the GitHub repo. Add a line here to publish a tool.
 const TOOLS: [(&str, &str); 3] = [
-    ("crop", "Render one region of a PDF page to PNG or JPEG."),
-    ("lock", "Manage which session owns which file, so parallel sessions do not edit the same one."),
-    ("miniskill", "Recommend skill documents for a task."),
+    ("crop", "Crop figures out of PDF pages as images"),
+    ("lock", "File locks for parallel agent sessions, across machines"),
+    ("miniskill", "Succinct agent skills for human-interpretability & high reusability"),
 ];
 const USAGE: &str = "usage:
   tk                            show tools, whether they are installed, and available updates
