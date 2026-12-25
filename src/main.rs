@@ -4,6 +4,7 @@
 
 use std::env::consts::EXE_SUFFIX;
 use std::fs;
+use std::io::{stdout, IsTerminal};
 use std::path::{Path, PathBuf};
 use std::process::{exit, Command};
 
@@ -20,6 +21,9 @@ const USAGE: &str = "usage:
   tk update                     update tk and the installed tools
   tk uninstall <tool>... | all  remove tools
   tk <tool> [args...]           run a tool; run it without args for its usage";
+
+/// Where descriptions start in USAGE.
+const USAGE_COLUMN: usize = 32;
 
 fn fail(msg: &str) -> ! {
     eprintln!("tk: {msg}");
@@ -48,12 +52,40 @@ fn installed(tool: &str) -> bool {
     binary(tool).is_file()
 }
 
-fn show() {
-    for (name, description) in TOOLS {
-        let mark = if installed(name) { "[installed]" } else { "[ ]" };
-        println!("  {name:<11} {mark:<12} {description}");
+const BOLD: &str = "1";
+const DIM: &str = "2";
+const GREEN: &str = "1;32";
+const YELLOW: &str = "1;33";
+const CYAN: &str = "36";
+
+/// Color text, but only for a person at a terminal that supports it.
+fn paint(color: &str, text: &str) -> String {
+    // The old Windows console prints color codes as text; Windows Terminal sets WT_SESSION.
+    let supported = !cfg!(windows) || env("WT_SESSION").is_some();
+    if supported && stdout().is_terminal() && env("NO_COLOR").is_none() {
+        format!("\x1b[{color}m{text}\x1b[0m")
+    } else {
+        text.to_string()
     }
-    println!("\n{USAGE}");
+}
+
+fn show() {
+    let width = TOOLS.iter().map(|(name, _)| name.len()).max().unwrap_or(0);
+    for (name, description) in TOOLS {
+        let name_column = format!("{name:<width$}");
+        if installed(name) {
+            println!(" [{}] {} {description}", paint(GREEN, "V"), paint(BOLD, &name_column));
+        } else {
+            println!(" [ ] {name_column} {}", paint(DIM, description));
+        }
+    }
+    println!();
+    for line in USAGE.lines() {
+        match line.split_at_checked(USAGE_COLUMN) {
+            Some((command, description)) => println!("{}{}", paint(CYAN, command), paint(DIM, description)),
+            None => println!("{}", paint(BOLD, line)),
+        }
+    }
     show_updates();
 }
 
@@ -99,7 +131,8 @@ fn show_updates() {
         }
     }
     if !outdated.is_empty() {
-        println!("\nupdate available: {}; run tk update", outdated.join(", "));
+        let notice = format!("update available: {}; run tk update", outdated.join(", "));
+        println!("\n{}", paint(YELLOW, &notice));
     }
     if failed {
         eprintln!("\ntk: cannot check for updates");
