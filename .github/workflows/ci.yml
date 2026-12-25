@@ -13,8 +13,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - run: cat install.sh | sh -s -- lock miniskill
-      - run: tk list && tk lock init && tk miniskill query extract
+      - run: cat install.sh | sh -s -- all
+      - run: tk && tk lock init && tk miniskill query extract
       - run: tk uninstall miniskill && tk lock list && ! tk miniskill
       - run: cat uninstall.sh | sh
       - run: test ! -e ~/.local/share/tk && ! command -v tk
@@ -30,8 +30,8 @@ jobs:
         shell: ${{ matrix.shell }}
     steps:
       - uses: actions/checkout@v7
-      - run: "& ([scriptblock]::Create((Get-Content -Raw install.ps1))) lock miniskill"
-      - run: tk list
+      - run: "& ([scriptblock]::Create((Get-Content -Raw install.ps1))) all"
+      - run: tk
       - run: tk lock init
       - run: tk miniskill query extract
       - run: tk uninstall miniskill

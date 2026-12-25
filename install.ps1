@@ -1,16 +1,13 @@
 # Build and install tk from source, then the given tools. Run again to update.
-#   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/jwchae-toolkit/core/main/install.ps1))) <tool>...
+#   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/jwchae-toolkit/core/main/install.ps1))) <tool>... | all
 # Errors use throw, because exit would close the user's terminal.
 $ErrorActionPreference = "Stop"
 
-if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
-    throw "git is required; install it from https://git-scm.com"
-}
 if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
     throw "Rust is required; install it from https://rustup.rs and open a new terminal"
 }
 
-cargo install --locked --git https://github.com/jwchae-toolkit/core core
+cargo install --locked --git https://github.com/jwchae-toolkit/core
 if ($LASTEXITCODE -ne 0) { throw "cannot build tk" }
 
 $root = if ($env:CARGO_INSTALL_ROOT) { $env:CARGO_INSTALL_ROOT }

@@ -7,7 +7,8 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) { throw "cargo is re
 
 # Only what tk created, in case TK_HOME points to a folder with other files.
 $data = if ($env:TK_HOME) { $env:TK_HOME } else { Join-Path $env:LOCALAPPDATA "tk" }
-foreach ($name in "bin", "tools", "installed.tsv") {
+# tools and installed.tsv are from older versions.
+foreach ($name in "bin", ".crates.toml", ".crates2.json", "tools", "installed.tsv") {
     $path = Join-Path $data $name
     if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
 }

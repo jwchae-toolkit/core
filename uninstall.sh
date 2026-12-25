@@ -8,7 +8,8 @@ main() {
 
     # Only what tk created, in case TK_HOME points to a folder with other files.
     data="${TK_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/tk}"
-    rm -rf "$data/bin" "$data/tools" "$data/installed.tsv"
+    # tools and installed.tsv are from older versions.
+    rm -rf "$data/bin" "$data/.crates.toml" "$data/.crates2.json" "$data/tools" "$data/installed.tsv"
     rmdir "$data" 2>/dev/null || [ ! -e "$data" ] || echo "uninstall: kept $data, which has other files" >&2
 
     if cargo install --list | grep -q '^core v'; then
